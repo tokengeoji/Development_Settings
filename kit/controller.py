@@ -327,7 +327,8 @@ def dispatch(
         except FAILURES:
             update(key, state="uncertain")
             return dict(key=key, state="uncertain")
-    write(STATE / "raw" / key, (proc.stdout + "\n" + proc.stderr).encode())
+    if os.environ.get("DEVCTL_NO_RAW") != "1":
+        write(STATE / "raw" / key, (proc.stdout + "\n" + proc.stderr).encode())
     answer, tokens = parse_output(proc.stdout)
     state = "succeeded" if proc.returncode == 0 else "failed"
     if re.search(r'"status"\s*:\s*"ERROR"|"type"\s*:\s*"turn.failed"', proc.stdout):

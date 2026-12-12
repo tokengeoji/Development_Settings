@@ -30,6 +30,34 @@ def github(repo, pattern):
     raise ValueError("no compatible release for " + repo)
 
 
+def extract_node(src, data):
+    # Jammy's tarfile backport checks relative links from the archive root.
+    # Recreate only Node's two known launchers after filtered extraction.
+    def members():
+        for item in src:
+            if item.issym():
+                path = Path(item.name)
+                if (
+                    len(path.parts) != 3
+                    or path.parent.name != "bin"
+                    or path.name not in ("npm", "npx")
+                    or item.linkname != f"../lib/node_modules/npm/bin/{path.name}-cli.js"
+                ):
+                    raise ValueError("unexpected Node link")
+                continue
+            if not (item.isdir() or item.isfile()):
+                raise ValueError("unexpected Node archive entry")
+            yield item
+
+    src.extractall(data, members=members(), filter="data")
+    (folder,) = data.glob("*/bin")
+    for name in ("npm", "npx"):
+        target = f"../lib/node_modules/npm/bin/{name}-cli.js"
+        if not (folder / target).is_file():
+            raise ValueError("missing Node launcher")
+        (folder / name).symlink_to(target)
+
+
 def unpack(tool, url, digest, *, raw=False):
     algorithm, expected = digest.split(":")
     if algorithm not in ("sha256", "sha512") or not re.fullmatch("[0-9a-f]{64,128}", expected):
@@ -53,7 +81,10 @@ def unpack(tool, url, digest, *, raw=False):
                 archive.rename(data / tool)
             else:
                 with tarfile.open(archive) as src:
-                    src.extractall(data, filter="data")
+                    if tool == "node":
+                        extract_node(src, data)
+                    else:
+                        src.extractall(data, filter="data")
             data.rename(root)
     return root
 

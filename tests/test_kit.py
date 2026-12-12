@@ -1,12 +1,13 @@
 import json
 import os
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from kit import policy, privacy, providers
+from kit import policy, privacy, providers, tools
 from kit.core import ROOT, choices, now
 
 
@@ -17,6 +18,32 @@ def fixture(left, model="sample", pool="shared", billing="subscription", login=T
             billing, {pool: [[left, now() + 3600]]} if left is not None else {}, login
         ),
     )
+
+
+class NodeArchive(unittest.TestCase):
+    def test_launchers_and_unexpected_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for unsafe in (False, True):
+                with tarfile.open(root / "node.tar", "w") as archive:
+                    for name in ("npm", "npx"):
+                        target = f"lib/node_modules/npm/bin/{name}-cli.js"
+                        archive.addfile(tarfile.TarInfo("node/" + target))
+                        link = tarfile.TarInfo("node/bin/" + name)
+                        link.type = tarfile.SYMTYPE
+                        link.linkname = "../../../outside" if unsafe else "../" + target
+                        archive.addfile(link)
+                    folder = tarfile.TarInfo("node/bin")
+                    folder.type = tarfile.DIRTYPE
+                    archive.addfile(folder)
+                with tarfile.open(root / "node.tar") as archive:
+                    if unsafe:
+                        with self.assertRaises(ValueError):
+                            tools.extract_node(archive, root / "bad")
+                    else:
+                        tools.extract_node(archive, root / "ok")
+                        for name in ("npm", "npx"):
+                            self.assertTrue((root / "ok/node/bin" / name).is_file())
 
 
 class Policy(unittest.TestCase):
@@ -105,6 +132,15 @@ class Policy(unittest.TestCase):
         agent["quota"] = q
         self.assertIsNone(self.pick({"antigravity": agent}))
         self.assertEqual(q["groups"]["agy-other"][0][0], 80)
+
+        for missing, valid in (("Gemini", "agy-other"), ("Claude GPT", "agy-gemini")):
+            broken = group(missing, 0.1)
+            del broken["buckets"][0]["reset_time"]
+            groups = [broken, group("Gemini", 0.6), group("Claude GPT", 0.7)]
+            q = providers.agy_limits(dict(command=dict(data=dict(groups=groups))))
+            self.assertEqual(set(q["groups"]), {valid})
+            agent["quota"] = q
+            self.assertEqual(self.pick({"antigravity": agent}) is not None, valid == "agy-gemini")
 
     def test_codex(self):
         info = dict(type="chatgpt", planType="plus")
@@ -229,6 +265,7 @@ class Isolated(unittest.TestCase):
         return json.loads(res.stdout) if res.stdout else None
 
     def test_dispatch_and_recovery(self):
+        self.env["DEVCTL_NO_RAW"] = "1"
         self.env["USED"] = "81"
         result = self.cli("route", "coordinator", stdin="outline", expected=2)
         self.assertEqual(result["state"], "paused")
@@ -236,6 +273,7 @@ class Isolated(unittest.TestCase):
         done = self.cli("resume", result["key"])
         self.assertEqual(done["answer"], "done")
         self.assertEqual(done["tokens"], 50)
+        self.assertFalse((self.state / "raw").exists())
         self.cli("route", "coordinator", stdin="outline", expected=1)
         self.assertNotIn("outline", (self.state / "dashboard.json").read_text())
 

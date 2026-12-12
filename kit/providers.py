@@ -183,6 +183,7 @@ def app_server():
 def agy_limits(payload):
     data = payload["command"]["data"]
     groups = {}
+    invalid = set()
     for group in data["groups"]:
         buckets = group["buckets"]
         labels = " ".join(
@@ -199,12 +200,20 @@ def agy_limits(payload):
             else None
         )
         if family:
-            for b in buckets:
-                if not b["window"]:
-                    raise ValueError("missing window")
-                groups.setdefault("agy-" + family, []).append(
-                    window(b["remaining_fraction"] * 100, b["reset_time"])
-                )
+            pool = "agy-" + family
+            # Unused pools can lack reset times. Reject the entire affected
+            # pool, never the independent one or just its limiting window.
+            try:
+                for b in buckets:
+                    if not b["window"] or type(b["remaining_fraction"]) not in (int, float):
+                        raise ValueError("invalid window")
+                    groups.setdefault(pool, []).append(
+                        window(b["remaining_fraction"] * 100, b["reset_time"])
+                    )
+            except (ValueError, KeyError, TypeError, OverflowError):
+                invalid.add(pool)
+    for pool in invalid:
+        groups.pop(pool, None)
     # Official usage is unavailable on Gemini API keys.
     billing = "subscription" if groups else "unknown"
     if data.get("metered") or data.get("billing") in ("api", "metered"):
