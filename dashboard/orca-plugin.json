@@ -1,0 +1,25 @@
+{
+  "manifestVersion": 2,
+  "id": "devctl-dashboard",
+  "name": "Devctl Dashboard",
+  "version": "5.0.0",
+  "description": "Read the local devctl summary on this execution host.",
+  "engines": {
+    "orca": ">=1.4.246"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "dashboard",
+        "title": "Devctl",
+        "icon": "blocks",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  },
+  "capabilities": []
+}
