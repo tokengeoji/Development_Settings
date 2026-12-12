@@ -8,11 +8,11 @@ from .core import ROOT, choices, command, config, read, write
 BOT = "Development Settings Bot <development-settings@users.noreply.github.com>"
 ALLOWED = set(
     """
-.gitignore .gitattributes README.md install.sh install.ps1 devctl devctl.ps1 choices.json
+.gitignore .gitattributes README.md install.sh install.ps1 devctl devctl.ps1 choices.json defaults.json
 .github/workflows/test.yml templates/SKILL.md templates/rules.md
 kit/__init__.py kit/core.py kit/providers.py kit/policy.py kit/controller.py
-kit/manage.py kit/tools.py kit/cli.py kit/privacy.py kit/report.py
-tests/test_kit.py tests/windows.ps1 tests/benchmark.py
+kit/settings.py kit/memory.py kit/intent.py kit/manage.py kit/tools.py kit/cli.py kit/privacy.py kit/report.py
+tests/test_kit.py tests/test_context.py tests/windows.ps1 tests/ubuntu.sh tests/benchmark.py
 dashboard/orca-plugin.json dashboard/tsconfig.json dashboard/src/worker.ts
 dashboard/src/panel.tsx dashboard/src/panel.check.ts dashboard/src/protocol.ts
 dashboard/src/panel.test.tsx dashboard/src/worker.test.ts
@@ -32,6 +32,10 @@ BLOCK = re.compile(
 def inspect(name, text):
     if name not in ALLOWED or len(text) > 150000 or "\0" in text or BLOCK.search(text.replace(BOT, "")):
         raise ValueError("privacy audit blocked")
+    if name == "defaults.json":
+        from .settings import unique, validate_defaults
+
+        validate_defaults(json.loads(text, object_pairs_hook=unique))
     if name == "choices.json":
         data = choices(json.loads(text))
         if text != json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n":
@@ -65,7 +69,11 @@ def audit(ref="HEAD"):
                 or re.fullmatch(r"(author|committer) " + re.escape(BOT) + r" \d+ \+0000", line)
             ):
                 raise ValueError("unapproved metadata")
-        if message.strip() not in ("Publish Development Settings v5", "Sync portable choices"):
+        if message.strip() not in (
+            "Publish Development Settings v5",
+            "Sync portable choices",
+            "Route by task and share scoped local knowledge",
+        ):
             raise ValueError("unapproved commit message")
         tree(ref)
     return len(refs)

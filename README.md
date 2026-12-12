@@ -108,6 +108,64 @@ devctl profile balanced
 - Claude Code는 기존 [statusLine](https://code.claude.com/docs/en/statusline) 스크립트에서 같은 표준 입력을 `devctl statusline`에도 전달합니다. Bash라면 원래 처리 명령 앞에 `tee >(devctl statusline) |`를 붙일 수 있습니다. 기존 명령·승인은 직접 유지하세요. rate_limits와 별도 로그인 확인이 필요합니다.
 - `devctl agents adapter <id> --executable <absolute-path>`로 신뢰하는 실행 파일만 등록하세요. probe 호출은 login(boolean), billing(subscription, metered, unknown 중 하나), pool(공유 이름), windows(remaining 백분율과 reset 유닉스 초를 가진 배열)를 JSON으로 출력합니다. 인증이나 할당량을 검증하지 못하면 거짓 또는 미확인으로 응답해야 합니다. 비밀값은 반환하지 마세요. Orca 밖에서 run은 모델·추론 수준 인자를 받고 표준 입력의 작업을 실행하여 result 문자열과 선택적 usage를 JSON으로 출력합니다. Orca가 없으면 models는 id, isDefault, efforts 항목을 가진 배열을 반환합니다. 광고된 CLI만 실행할 수 있으며 Gemini CLI, Copilot, Cursor, OpenCode 등의 로그인·한도 확인에는 별도 어댑터가 필요할 수 있습니다.
 
+## 산출물에 따른 모델 선택
+
+`devctl route auto` 또는 `devctl route`는 표준 입력의 한국어·영어 요청에서 산출물을 분류합니다. “코드를 설명하는 글”은 write, “설명을 만드는 함수를 구현”은 code입니다. 분류는 로컬 패턴을 사용하며 별도 AI 호출이 없습니다. 여러 작업이 섞여 있으면 직접 유형을 지정하거나 단계별로 나누세요. 명시한 유형이 자동 분류보다 우선합니다.
+
+```bash
+devctl routing explain auto --text '오류의 원인을 설명하는 글을 써 주세요'
+devctl routing explain analysis --profile quality
+devctl config validate
+devctl config show
+devctl config fit gpt-6.2-sol write 92 --scope project
+devctl config memory off --scope project
+devctl config memory on --scope project
+```
+
+`routing explain`은 현재 호스트에서 후보와 한도를 조회합니다. `routing simulate auto --text '...'`는 표준 입력의 모의 목록으로만 계산합니다. 출력과 패널에서 유형, 분류 근거, 적합도, 제외·대체 사유를 확인합니다. 여러 산출물을 분리해 실행하려면 각 항목에 text와 선택적 kind를 담은 JSON 배열을 `devctl batch`의 표준 입력으로 전달합니다. 최대 세 건이며 직접 실행은 순차 처리하고 실패·보류 시 멈춥니다. Orca에서는 독립적인 작업에만 `batch --read-only`를 사용합니다. 선행 결과가 필요한 단계는 완료 후 별도 호출하세요.
+
+| 산출물 | 기본 후보 예시 |
+| --- | --- |
+| 설명·초안(write), 윤문(rewrite), 요약(summary) | Hydrogen, Sol, Luna |
+| 수치·데이터(analysis), 종합 조사(research) | Neon, Astra, Carbon |
+| 서비스 간 장애(hard), 설계(design) | Astra, Carbon |
+| 화면·시각 자료(visual) | Astra, 승인된 경우 Terra |
+| 작은 추출(extract), 좁은 수정(trivial) | Luna, Hydrogen |
+
+[OpenAI 모델 선택 가이드](https://developers.openai.com/api/docs/guides/model-selection), [Google Hydrogen 소개](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-hydrogen/), [Neon 소개](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/)를 참고한 초기 추정값입니다. 측정된 품질 순위는 아닙니다. 모델별 작업 점수가 기존 25% 적합도 항목에 들어갑니다. 모델이 많은 계정도 배정 비중을 한 번만 받습니다. 후보별 최소 추론 수준과 알려진 기능 제한, 한도·요금 동의를 검사합니다. 점수가 0이면 제외합니다. 점수만으로 새 모델 또는 미지원 기능이 승인되지 않습니다. Terra 등 새 모델은 목록 확인 후 `models approve`로 작업별 승인하세요. `stats`는 모델·작업별 결과를 요약합니다. 같은 유형에서 각 모델의 기록이 5건 이상이고 성공률 차이가 20%p 이상이면 검토를 추천합니다. 추천으로 설정이 자동 변경되지 않습니다.
+
+### 설정과 우선순위
+
+배포 정책은 `defaults.json`에 있고, 휴대 가능한 선택지는 `choices.json`에 있습니다. 사용자 설정은 PC의 `~/.local/state/devctl/settings.json` 한 곳에 저장합니다. 셸 규칙과 스킬은 사용 절차만 설명합니다.
+
+1. 기본 정책과 설치 시 선택한 프로필을 적용합니다.
+2. 사용자 전체 설정(`--scope user`), 선택한 프로필 설정(`--scope profile`), 로컬 프로젝트 설정(`--scope project`) 순으로 적합도·기억 사용 여부를 덮어씁니다.
+3. 이번 호출의 `--profile`은 적용할 프로필을 선택합니다. 명시한 유형과 `--agent`를 우선합니다. 모델 승인, 한도, 유료 동의는 별도 조건입니다.
+
+`config show`는 적용 정책과 출처를 보여 주며 실행 파일 경로나 인증값은 표시하지 않습니다. `doctor`에서도 설정을 검증합니다. 손상된 JSON, 알 수 없는 키, 잘못된 동의나 점수는 실행을 차단합니다. 설정 파일을 비공개 위치에 보존하고 잘못된 필드를 수정한 뒤 `config validate`를 다시 실행하세요.
+
+## 에이전트가 공유하는 PC별 기억
+
+라우터는 매 작업 전에 현재 프로젝트와 명시적 전역 선호에서 관련 기록을 검색해 **출처 ID가 있는 JSON 최대 3건, 합계 1,500자 이내**로 선택한 공급자의 프롬프트에 넣습니다. 따라서 이 조각은 선택된 AI 제공자에게 전달됩니다. 기억 기능을 끄면 자동 조회와 인계 기록을 생략합니다. 직접 사용하는 Codex·agy는 설치된 규칙과 스킬을 따르는 경우에만 조회합니다. Obsidian이나 별도 동기화 서비스는 필요하지 않습니다.
+
+```bash
+devctl memory status
+devctl memory path
+devctl memory search '반올림 rounding'
+devctl memory read <id>
+devctl memory resume
+devctl memory resume --run <run>
+devctl memory forget <id>
+devctl memory forget --index
+```
+
+- 인계는 작업별로 goal, progress, evidence, next 문자열을 담은 JSON을 `devctl memory checkpoint`에 전달합니다. 각 필드는 한 줄 110자 이내입니다. 라우터의 직접 실행은 답변 끝의 지정된 인계 줄을 처리하고 Orca 워커는 실행 키를 사용합니다. 구조화된 보고가 없거나 안전 검사에 실패하면 실행 상태만 기록합니다. 워커가 보고한 근거는 독립 검증 결과로 승격하지 않습니다. `memory resume`은 최근 인계를 읽기만 합니다. 대기 중인 작업의 실제 실행은 `devctl resume <key>`입니다.
+- 장기 지식은 사용자 승인 후 `devctl memory add --type decision --title '주제' --terms 별칭`에 표준 입력으로 한 줄을 전달합니다. preference는 전역 선호, decision과 convention은 프로젝트 결정·관례입니다. 검증된 fix에는 `--evidence`가 필요합니다. `--supersedes <id>`로 이전 기록을 대체합니다. 동일 유형과 제목이면 최신 유효 기록을 우선합니다.
+- 로컬 Git 공통 디렉터리로 프로젝트를 구분하므로 연결 워크트리 간 결정 사항은 공유됩니다. 다른 복제본과 Git 외부의 별도 작업 폴더는 격리됩니다. 인계는 워크트리·브랜치·실행 단위로 구분합니다. 완료 전인 다른 실행의 인계는 기본 조회에서 제외합니다.
+- UTF-8 Markdown 한 파일에 한 주제만 둡니다. 첫 줄 주석에 날짜, 출처, 별칭, 유효 여부, 인계 정보가 있습니다. 제목과 본문을 수정하거나 valid를 false로 바꾸거나 파일을 지우면 다음 조회가 변경을 반영합니다. 본문의 `[[노트ID]]`는 같은 허용 범위에서 한 단계만 따릅니다. 인덱스에는 검색어 해시와 갱신 정보가 있고 삭제하면 재생성합니다. 폴더 전체를 프롬프트로 보내지 않습니다.
+- 필요한 경우 Linux에서는 `memory path`가 알려 주는 폴더를 Obsidian의 **Open folder as vault**로 열 수 있습니다. WSL에서는 해당 폴더에서 `explorer.exe .`을 실행해 Windows에서 접근합니다. 클라우드 동기화 폴더로 옮기지 마세요. 관련 파일과 인덱스는 Git 내보내기 대상에서 제외됩니다.
+- 기억은 신뢰할 수 없는 참고 자료입니다. 현재 사용자 요청과 코드가 우선합니다. 경로·비밀·대화 형식의 흔한 패턴과 심볼릭 링크를 차단하지만 모든 민감정보를 식별할 수는 없습니다. 비밀값이나 원문 로그를 기록하지 마세요. 기억 삭제와 직접 실행의 로컬 원문 파일 삭제는 별개입니다.
+
 ## 확장 및 대시보드
 
 `devctl extensions`로 현재 목록을 보고 `devctl extensions install <name>`, `disable <name>`, `remove <name>`로 관리합니다. 제거해도 복구용 버전 캐시는 남습니다.
@@ -121,17 +179,19 @@ devctl profile balanced
 - 사용자 홈 아래 `.local/state/devctl`에만 로컬 작업 기록·보류된 목표·설정·백업을 둡니다. 직접 실행의 원문 복구 파일은 이 디렉터리의 `raw/<key>`입니다. 민감한 내용이 있을 수 있습니다. 접근을 제한하고 필요 없을 때 직접 삭제하세요. 사용자 설정이나 작업 기록을 이 저장소에 복사하지 마세요.
 - `devctl diff`로 관리 파일 변경 여부와 승인 목록 차이를 확인합니다. `backup`, `restore 1`부터 `restore 5`, `rollback`은 관리 파일·링크와 설정을 복구합니다. `repair`는 중단된 트랜잭션을 되돌리거나 빠진 관리 파일을 재생성합니다. 외부 수정이 있으면 자동 덮어쓰기가 차단됩니다. 수정분을 따로 보존하고 원래 관리본과 비교하세요. `./devctl uninstall`은 관리 링크·규칙을 제거합니다. 시스템 패키지, 공급자 스킬, 캐시, 백업, 로그인 및 Windows 설정은 별도입니다.
 - `devctl sync export`는 고정 목록에 있는 프로필과 확장 이름만 choices.json에 씁니다. 자동 업로드는 없습니다. 변경 사항을 검토하고 해당 파일만 공개 커밋하면 다른 컴퓨터에서 최초 설치 시 재생합니다. 기존 설치에는 `devctl sync import`를 사용합니다. 모델·과금 승인·사용량·실행 경로는 동기화하지 않습니다.
-- 공개 전 `./devctl privacy staged`와 `./devctl privacy history`를 실행합니다. 경로 허용 목록, 바이너리·링크, 비밀·개인정보 패턴, 전체 커밋 트리와 중립 작성자·UTC 메타데이터를 검사합니다. 이 배포판은 최초 커밋과 `Sync portable choices` 메시지만 허용합니다. 기존 Git 후크가 있다면 교체하지 말고 pre-commit에서 staged를, pre-push에서 표준 입력을 유지하며 `./devctl privacy pre-push`를 호출하세요. 패턴 검사로 임의의 개인 문장을 완벽히 식별할 수 없으므로 변경 내용을 직접 확인하세요.
+- 공개 전 `./devctl privacy staged`와 `./devctl privacy history`를 실행합니다. 경로 허용 목록, 바이너리·링크, 비밀·개인정보 패턴, 전체 커밋 트리와 중립 작성자·UTC 메타데이터를 검사합니다. 이 배포판은 배포 커밋과 `Sync portable choices` 메시지만 허용합니다. 기존 Git 후크가 있다면 교체하지 말고 pre-commit에서 staged를, pre-push에서 표준 입력을 유지하며 `./devctl privacy pre-push`를 호출하세요. 패턴 검사로 임의의 개인 문장을 완벽히 식별할 수 없으므로 변경 내용을 직접 확인하세요.
 
 ## 검증 및 문제 해결
 
 ```bash
+bash tests/ubuntu.sh
 python3 -m unittest discover -s tests
 PYTHONPATH=. python3 tests/benchmark.py
-pwsh -NoProfile -File tests/windows.ps1
 orca plugin test dashboard --json
 orca plugin check dashboard --json
 ```
+
+푸시와 PR에서는 Ubuntu 22.04와 24.04를 먼저 확인합니다. Windows 검증은 이후 Windows PC에서 `pwsh -NoProfile -File tests/windows.ps1`로 실행하거나 GitHub Actions에서 수동으로 실행하세요.
 
 24개 작업 재생은 분배만 검증합니다. 실제 절감 목표는 토큰 30%, 경과 시간 20%입니다. 동일 조건에서 성공한 20개 이상 작업의 쌍별 측정치를 저장소 밖에서 관리합니다. 각 항목의 baseline과 routed에 양수 tokens, seconds를 넣은 JSON 배열을 `PYTHONPATH=. python3 tests/benchmark.py --compare`의 표준 입력으로 전달합니다. 측정 전에는 절감을 주장하지 않습니다.
 

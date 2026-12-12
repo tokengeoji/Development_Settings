@@ -1,0 +1,39 @@
+{
+  "tasks": {
+    "coordinator": ["high", "medium", "planning and sequencing"],
+    "design": ["high", "medium", "system architecture"],
+    "hard": ["xhigh", "medium", "cross-service diagnosis"],
+    "code": ["medium", "low", "routine implementation"],
+    "debug": ["high", "medium", "bug diagnosis"],
+    "trivial": ["medium", "low", "narrow edit"],
+    "search": ["low", "low", "focused lookup"],
+    "docs": ["low", "low", "technical documentation"],
+    "test": ["medium", "low", "tests and verification"],
+    "write": ["medium", "low", "prose and explanation"],
+    "rewrite": ["medium", "low", "tone and revision"],
+    "summary": ["low", "low", "summarization"],
+    "analysis": ["high", "medium", "quantitative analysis"],
+    "research": ["high", "medium", "multi-source synthesis"],
+    "visual": ["medium", "medium", "visual interpretation and UI"],
+    "extract": ["low", "low", "structured extraction"]
+  },
+  "models": {
+    "codex": {
+      "gpt-6.3-astra": {"coordinator":100,"design":99,"hard":100,"code":80,"debug":90,"docs":69,"test":83,"write":78,"summary":64,"analysis":91,"research":100,"visual":94,"rewrite":70,"search":58},
+      "gpt-6.2-sol": {"coordinator":74,"design":78,"hard":73,"code":100,"debug":95,"trivial":80,"docs":94,"test":96,"write":89,"rewrite":83,"summary":84,"analysis":82,"research":75,"visual":70,"search":75,"extract":72},
+      "gpt-6-luna": {"code":64,"trivial":100,"search":87,"summary":91,"extract":100,"rewrite":59}
+    },
+    "antigravity": {
+      "gemini-4-hydrogen": {"code":84,"debug":67,"trivial":94,"search":100,"docs":83,"test":90,"write":99,"rewrite":100,"summary":95,"extract":92},
+      "gemini-4-carbon": {"coordinator":92,"design":98,"hard":97,"code":73,"debug":93,"docs":96,"test":71,"write":70,"analysis":80,"research":95,"visual":76},
+      "gemini-4-neon": {"coordinator":85,"design":86,"hard":86,"code":88,"debug":85,"trivial":71,"docs":74,"test":99,"write":73,"rewrite":69,"summary":75,"analysis":100,"research":94,"visual":77,"search":80,"extract":76}
+    }
+  },
+  "profiles": {
+    "balanced": {"budget":4000,"prefer":{}},
+    "eco": {"budget":1800,"prefer":{"codex":"gpt-6-luna","antigravity":"gemini-4-hydrogen"}},
+    "fast": {"budget":2400,"prefer":{"codex":"gpt-6-luna","antigravity":"gemini-4-hydrogen"}},
+    "quality": {"budget":8000,"prefer":{"codex":"gpt-6.3-astra","antigravity":"gemini-4-neon"}},
+    "original": {"budget":4000,"prefer":{"codex":"gpt-6.2-sol","antigravity":"gemini-4-neon"}}
+  }
+}

@@ -7,11 +7,13 @@
 !/devctl
 !/devctl.ps1
 !/choices.json
+!/defaults.json
 !/kit/
 !/kit/*.py
 !/tests/
 !/tests/*.py
 !/tests/*.ps1
+!/tests/ubuntu.sh
 !/templates/
 !/templates/*.md
 !/.github/

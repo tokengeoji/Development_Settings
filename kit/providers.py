@@ -39,6 +39,8 @@ def catalog(items):
             "fast": m.get("supportsFastMode", False),
             "efforts": [e["value"] for e in m.get("efforts", []) if e.get("value")],
             "normal": m.get("defaultEffort"),
+            "vision": m.get("supportsVision"),
+            **({"kinds": m["kinds"]} if "kinds" in m else {}),
         }
         for m in items
         if IDENT.fullmatch(m["id"])

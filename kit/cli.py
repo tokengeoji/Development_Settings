@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import controller, manage, privacy, providers, report, tools
+from . import controller, manage, memory, privacy, providers, report, settings, tools
 from .core import (
     AGENT,
     BIN,
@@ -24,6 +24,7 @@ from .core import (
     save,
     write,
 )
+from .intent import detect
 from .policy import plan, stack
 
 
@@ -72,14 +73,33 @@ def parser():
         "action", choices=("list", "install", "disable", "remove"), default="list", nargs="?"
     )
     sub.add_argument("name", choices=EXT, nargs="?")
-    for name in ("route", "routing", "resume"):
+    sub = subs.add_parser("memory")
+    sub.add_argument(
+        "action", choices=("path", "status", "search", "read", "add", "forget", "checkpoint", "resume")
+    )
+    sub.add_argument("value", nargs="?")
+    sub.add_argument("--title")
+    sub.add_argument("--type", choices=memory.TYPES[:-1])
+    sub.add_argument("--terms", nargs="*", default=[])
+    sub.add_argument("--supersedes")
+    sub.add_argument("--evidence", default="")
+    sub.add_argument("--run")
+    sub.add_argument("--index", action="store_true")
+    sub = subs.add_parser("config")
+    sub.add_argument("action", nargs="?", default="show", choices=("show", "validate", "fit", "memory"))
+    sub.add_argument("values", nargs="*")
+    sub.add_argument("--scope", choices=("user", "profile", "project"), default="user")
+    sub.add_argument("--profile", choices=PROFILES)
+    for name in ("route", "routing", "resume", "batch"):
         sub = subs.add_parser(name)
         if name == "routing":
             sub.add_argument("action", choices=("explain", "simulate"))
+            sub.add_argument("--text", default="")
         if name == "resume":
             sub.add_argument("key")
-        else:
-            sub.add_argument("kind", choices=KINDS)
+        elif name != "batch":
+            sub.add_argument("kind", nargs="?", default="auto", choices=(*KINDS, "auto"))
+        sub.add_argument("--profile", choices=PROFILES)
         sub.add_argument("--from", dest="sender")
         sub.add_argument("--agent")
         sub.add_argument("--allow-low", action="store_true")
@@ -144,10 +164,47 @@ def operate(args):
     if cmd == "statusline":
         providers.statusline(json.load(sys.stdin))
         return
+    if cmd == "memory":
+        payload = (
+            sys.stdin.read(4096)
+            if args.action in ("add", "checkpoint") or (args.action == "search" and not args.value)
+            else ""
+        )
+        return memory.operate(args, settings.effective(config())[0], payload)
+    if cmd == "batch":
+        steps = json.loads(sys.stdin.read(36001))
+        if not isinstance(steps, list) or not 1 <= len(steps) <= 3 or (bound and not args.read_only):
+            raise ValueError("use 1 to 3 subtasks; Orca batch requires read-only")
+        for step in steps:
+            if (
+                not isinstance(step, dict)
+                or set(step) - {"text", "kind"}
+                or not isinstance(step.get("text"), str)
+                or not 0 < len(step["text"].strip()) <= 12000
+                or step.get("kind", "auto") not in (*KINDS, "auto")
+            ):
+                raise ValueError("invalid subtask")
+        results = []
+        for step in steps:
+            outcome = controller.dispatch(
+                step.get("kind", "auto"),
+                step["text"],
+                bound,
+                args.sender,
+                args.agent,
+                args.allow_low,
+                args.read_only,
+                profile=args.profile,
+            )
+            results.append(outcome)
+            if outcome["state"] not in ("succeeded", "running"):
+                break
+        return dict(state=results[-1]["state"], results=results)
     if cmd in ("route", "resume"):
         if cmd == "resume":
             job = controller.database()["pending"][args.key]
             args.agent = args.agent or job.get("only")
+            args.profile = args.profile or job.get("profile")
             args.kind, text, args.read_only = job["kind"], job["text"], job["readonly"]
         else:
             text = sys.stdin.read(12001)
@@ -160,6 +217,7 @@ def operate(args):
             args.allow_low,
             args.read_only,
             getattr(args, "key", None),
+            args.profile,
         )
     if cmd == "jobs":
         controller.poll()
@@ -192,6 +250,20 @@ def operate(args):
                 raise ValueError("interrupted setup; run repair")
         if cmd in ("install", "update"):
             return setup(args, cfg)
+        if cmd == "config":
+            if args.action == "validate":
+                return dict(valid=True)
+            if args.action in ("fit", "memory"):
+                layer = settings.layer(cfg, args.scope)
+                if args.action == "fit":
+                    model, kind, value = args.values
+                    layer.setdefault("fit", {}).setdefault(model, {})[kind] = int(value)
+                else:
+                    settings.require(args.values in (["on"], ["off"]))
+                    layer["memory"] = args.values == ["on"]
+                save(cfg)
+                return "saved locally"
+            return settings.describe(cfg, args.profile)
         if cmd == "diff":
             return dict(
                 changed=manage.drift(),
@@ -216,6 +288,7 @@ def operate(args):
                     k: bool(shutil.which(k))
                     for k in ("git", "gh", "node", "uv", "codex", "agy", "orca", "devctl-python")
                 },
+                configuration=dict(valid=True, sources=settings.effective(cfg)[1]),
                 drift=manage.drift(),
                 devices=report.devices(),
                 stack=stack(),
@@ -263,11 +336,16 @@ def operate(args):
             additions = {a: sorted(set(m) - set(known.get(a, []))) for a, m in snapshot.items()}
             write(STATE / "catalog.json", snapshot)
             return dict(available={a: v["models"] for a, v in agents.items()}, review=additions)
+        cfg, _ = settings.effective(cfg, getattr(args, "profile", None))
         if cmd == "routing":
+            text = args.text
+            if args.kind == "auto" and args.action == "explain" and not text and not sys.stdin.isatty():
+                text = sys.stdin.read(12001)
+            kind, detection = detect(text, args.kind)
             winner, rows, _ = plan(
-                agents, cfg, db, args.kind, only=args.agent, low=args.allow_low, bound=bound
+                agents, cfg, db, kind, only=args.agent, low=args.allow_low, bound=bound
             )
-            return dict(selected=winner, reasons=rows, stack=stack())
+            return dict(selected=winner, reasons=rows, kind=kind, detection=detection, stack=stack())
         return report.dashboard(cfg, db)
 
 
@@ -278,7 +356,11 @@ def main():
     try:
         result = operate(args)
         if result is not None:
-            print(json.dumps(result, ensure_ascii=False, indent=2))
+            print(
+                memory.encode(result)
+                if args.cmd == "memory"
+                else json.dumps(result, ensure_ascii=False, indent=2)
+            )
         if isinstance(result, dict) and result.get("state") in (
             "failed",
             "limited",

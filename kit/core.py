@@ -1,6 +1,7 @@
 """Local, owner-only storage. Public choices have a separate, closed schema."""
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -22,7 +23,24 @@ SKILLS = {
 }
 PACKAGES = {"context7": ("ctx7", "ctx7"), "playwright": ("@playwright/cli", "playwright-cli")}
 EXT = (*SKILLS, *PACKAGES, "rtk")
-KINDS = ("coordinator", "design", "hard", "code", "debug", "trivial", "search", "docs", "test")
+KINDS = (
+    "coordinator",
+    "design",
+    "hard",
+    "code",
+    "debug",
+    "trivial",
+    "search",
+    "docs",
+    "test",
+    "write",
+    "rewrite",
+    "summary",
+    "analysis",
+    "research",
+    "visual",
+    "extract",
+)
 IDENT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,119}")
 AGENT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}")
 
@@ -73,11 +91,14 @@ def write(path, value, mode=0o600):
 
 @contextmanager
 def locked(name="controller"):
-    if STATE.is_symlink() or STATE.resolve().is_relative_to(ROOT):
+    if STATE.resolve() != STATE.absolute() or STATE.resolve().is_relative_to(ROOT):
         raise ValueError("unsafe state directory")
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     STATE.chmod(0o700)
-    with (STATE / (name + ".lock")).open("a") as f:
+    path = STATE / (name + ".lock")
+    if path.is_symlink():
+        raise ValueError("unsafe lock")
+    with path.open("a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         yield
 
@@ -96,13 +117,41 @@ def choices(obj):
 
 
 def config():
-    return read(STATE / "settings.json", choices(read(ROOT / "choices.json")))
+    from .settings import load
+
+    return load()
 
 
 def save(cfg):
-    choices({k: cfg[k] for k in ("profile", "extensions")})
+    from .settings import validate
+
+    validate(cfg)
     write(STATE / "settings.json", cfg)
 
 
 def now():
     return int(time.time())
+
+
+def fingerprint(value):
+    return hashlib.sha256(value.encode()).hexdigest()[:16]
+
+
+def workspace():
+    try:
+        root = command(["git", "rev-parse", "--show-toplevel"]).strip()
+        common = command(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
+        return fingerprint(str(Path(common).resolve())), root
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return fingerprint(str(Path.cwd())), str(Path.cwd())
+
+
+def branch_key():
+    project, root = workspace()
+    try:
+        branch = run(["git", "symbolic-ref", "-q", "HEAD"]).stdout.strip()
+        if not branch:
+            branch = command(["git", "rev-parse", "HEAD"]).strip()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        branch = "local"
+    return fingerprint(project + root + branch)

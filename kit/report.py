@@ -29,6 +29,7 @@ def stats(db):
     tokens = [j["tokens"] for j in h if j["tokens"] is not None]
     return dict(
         distribution=dict(Counter(j["agent"] for j in h)),
+        by_model=dict(Counter(f"{j['kind']} · {j['model']} · {j['state']}" for j in h)),
         outcomes=dict(Counter(j["state"] for j in h)),
         measured=len(tokens),
         tokens=sum(tokens) if tokens else None,
@@ -45,6 +46,15 @@ def recommendations(db):
             recs.append(kind + " · try eco and shorten context")
         if len(runs) >= 5 and sum(j["state"] == "failed" for j in runs) >= 3:
             recs.append(kind + " · review failures before choosing quality")
+        candidates = {}
+        for j in db["history"]:
+            if j["kind"] == kind:
+                candidates.setdefault(j["model"], []).append(j["state"] == "succeeded")
+        rates = {m: sum(values) / len(values) for m, values in candidates.items() if len(values) >= 5}
+        if len(rates) > 1 and max(rates.values()) - min(rates.values()) >= 0.2:
+            recs.append(
+                f"{kind} · review {max(rates, key=rates.get)} · observed success · approval required"
+            )
     return recs
 
 
@@ -60,6 +70,8 @@ def dashboard(cfg, db):
         "Coordinator": [f"{winner} · weighted share" if winner else "paused / unknown", cfg["profile"]],
         "Agents · % · reset UTC": [],
         "Quota pools": [],
+        "Routing": [],
+        "Recent outcomes": [f"{j['kind']} · {j['model']} · {j['state']}" for j in db["history"][-5:]],
         "Tasks": [fmt(metrics["distribution"]), fmt(metrics["outcomes"])],
         "Usage": [
             f"{metrics['tokens'] or 'unknown'} tokens · {metrics['measured']} samples",
@@ -100,6 +112,14 @@ def dashboard(cfg, db):
         sections["Tasks"].append(
             f"{j['agent']} · {j['kind']} · {j['model']} {j['effort'] or ''} · {j['state']}"
         )
+    for j in [*db["history"][-3:], *db["active"].values()]:
+        sections["Routing"].append(
+            f"{j['kind']} · {j.get('detection', 'explicit')} · {j['model']} "
+            f"{j.get('effort') or ''} · {j.get('rationale', '?')} · "
+            f"{j.get('fallback') or 'primary'}"
+        )
+    for j in list(db["pending"].values())[-3:]:
+        sections["Routing"].append(f"{j['kind']} · paused · {j.get('fallback', 'no eligible agent')}")
     data = dict(at=now(), sections=sections)
     write(STATE / "dashboard.json", data)
     return data

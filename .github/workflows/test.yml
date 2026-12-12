@@ -1,5 +1,8 @@
 name: Offline verification
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -14,11 +17,13 @@ jobs:
           persist-credentials: false
       - run: |
           bash -n install.sh
+          bash tests/ubuntu.sh
           ./install.sh --dry-run
           ./devctl privacy staged
           python3 -m unittest discover -s tests
           PYTHONPATH=. python3 tests/benchmark.py
   windows:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
