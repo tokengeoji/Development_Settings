@@ -41,6 +41,8 @@ class AgentRegistryTests(unittest.TestCase):
             root = Path(tmp)
             existing_bin = root / "existing"
             make_fake_cli(existing_bin / "codex", "codex-cli 0.177.3")
+            make_fake_cli(existing_bin / "npm", "10.0.0")
+            make_fake_cli(existing_bin / "curl", "curl 8.0.0")
             store = root / "store"
             bin_dir = root / "bin"
             bin_dir.mkdir()
