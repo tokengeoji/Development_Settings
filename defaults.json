@@ -1,10 +1,10 @@
 {
   "tasks": {
-    "coordinator": ["high", "medium", "planning and sequencing"],
-    "design": ["high", "medium", "system architecture"],
-    "hard": ["xhigh", "medium", "cross-service diagnosis"],
+    "coordinator": ["max", "medium", "sequencing, constraints and verifiable completion"],
+    "design": ["max", "medium", "architecture, tradeoffs and evaluation"],
+    "hard": ["max", "medium", "multistep diagnosis, reproduction and counterexamples"],
     "code": ["medium", "low", "routine implementation"],
-    "debug": ["high", "medium", "bug diagnosis"],
+    "debug": ["max", "medium", "failure reproduction, root cause and regression checks"],
     "trivial": ["medium", "low", "narrow edit"],
     "search": ["low", "low", "focused lookup"],
     "docs": ["low", "low", "technical documentation"],
@@ -12,9 +12,9 @@
     "write": ["medium", "low", "prose and explanation"],
     "rewrite": ["medium", "low", "tone and revision"],
     "summary": ["low", "low", "summarization"],
-    "analysis": ["high", "medium", "quantitative analysis"],
-    "research": ["high", "medium", "multi-source synthesis"],
-    "visual": ["medium", "medium", "visual interpretation and UI"],
+    "analysis": ["max", "medium", "quantitative results, assumptions and uncertainty"],
+    "research": ["max", "medium", "multi-source synthesis, evidence and reproducibility"],
+    "visual": ["max", "medium", "visual accuracy, spatial relationships and UI errors"],
     "extract": ["low", "low", "structured extraction"]
   },
   "models": {
@@ -24,16 +24,37 @@
       "gpt-6-luna": {"code":64,"trivial":100,"search":87,"summary":91,"extract":100,"rewrite":59}
     },
     "antigravity": {
-      "gemini-4-hydrogen": {"code":84,"debug":67,"trivial":94,"search":100,"docs":83,"test":90,"write":99,"rewrite":100,"summary":95,"extract":92},
-      "gemini-4-carbon": {"coordinator":92,"design":98,"hard":97,"code":73,"debug":93,"docs":96,"test":71,"write":70,"analysis":80,"research":95,"visual":76},
-      "gemini-4-neon": {"coordinator":85,"design":86,"hard":86,"code":88,"debug":85,"trivial":71,"docs":74,"test":99,"write":73,"rewrite":69,"summary":75,"analysis":100,"research":94,"visual":77,"search":80,"extract":76}
+      "gemini-4-carbon": {"coordinator":99,"design":98,"hard":99,"code":82,"debug":94,"docs":84,"test":80,"write":75,"analysis":98,"research":98,"visual":90},
+      "gemini-4-neon": {"coordinator":84,"design":84,"hard":85,"code":90,"debug":85,"trivial":74,"docs":92,"test":99,"write":78,"rewrite":74,"summary":78,"analysis":88,"research":88,"visual":82,"search":80,"extract":76},
+      "gemini-4-hydrogen": {"code":84,"debug":67,"trivial":94,"search":100,"docs":86,"test":88,"write":99,"rewrite":100,"summary":95,"extract":92}
     }
   },
   "profiles": {
     "balanced": {"budget":4000,"prefer":{}},
     "eco": {"budget":1800,"prefer":{"codex":"gpt-6-luna","antigravity":"gemini-4-hydrogen"}},
     "fast": {"budget":2400,"prefer":{"codex":"gpt-6-luna","antigravity":"gemini-4-hydrogen"}},
-    "quality": {"budget":8000,"prefer":{"codex":"gpt-6.3-astra","antigravity":"gemini-4-neon"}},
+    "quality": {"budget":8000,"prefer":{"codex":"gpt-6.3-astra","antigravity":"gemini-4-carbon"}},
     "original": {"budget":4000,"prefer":{"codex":"gpt-6.2-sol","antigravity":"gemini-4-neon"}}
+  },
+  "quota": {"soft_floor": 20, "hard_floor": 5, "low_eco": false},
+  "workflow": {
+    "mode": "manual",
+    "planner": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "max"
+    },
+    "plan_reviewer": {
+      "agent": "antigravity",
+      "model": "gemini-4-neon",
+      "effort": "xhigh"
+    },
+    "deliverable_reviewer": {
+      "agent": "antigravity",
+      "model": "gemini-4-neon",
+      "effort": "xhigh"
+    },
+    "max_rounds": 3,
+    "review_rounds": 1
   }
 }

@@ -3,7 +3,10 @@
 import re
 
 PATTERNS = (
-    ("rewrite", r"rewrit|rephras|polish|proofread|tone of|translate|다듬|윤문|어조|말투|번역|다시 써"),
+    (
+        "rewrite",
+        r"rewrit|rephras|polish|proofread|tone of|translate|다듬|윤문|어조|말투|번역|다시 써",
+    ),
     ("summary", r"summari[sz]|summary|condense|tl;?dr|요약|핵심만|간추"),
     (
         "extract",
@@ -23,7 +26,7 @@ PATTERNS = (
     ("research", r"research|literature|compare sources|종합 조사|연구|문헌|심층 조사"),
     (
         "analysis",
-        r"quantitative|statistics|regression|calculate|analy[sz]e (?:the )?(?:csv|data|metrics|sales)|math|수치|정량|통계|회귀|데이터 분석|분석해|계산|수학",
+        r"quantitative|statistics|regression(?![ -]tests?)|calculate|analy[sz]e (?:the )?(?:csv|data|metrics|sales)|math|수치|정량|통계|회귀(?!\s*테스트)|데이터 분석|분석해|계산|수학",
     ),
     ("test", r"\btests?\b|pytest|검증|테스트"),
     ("debug", r"debug|diagnos|bug|exception|crash|fix .*error|디버깅|오류|버그|예외|원인"),
@@ -48,6 +51,51 @@ def detect(text, explicit="auto"):
         return "write", "explanation requested"
     if re.search(r"rewrite (?:the )?(?:code|function|script)|코드.*리팩토링", t):
         return "code", "code change"
+    # Tests accompanying a change are acceptance criteria. A request for
+    # regression tests alone is testing, not statistical regression.
+    if re.search(r"테스트|검증|\btests?\b|pytest", t):
+        if re.search(r"구현(?:하|해|할|과|\s|$)|리팩[터토]링|\b(?:implement|refactor)\b", t):
+            return "code", "implementation with tests"
+        if re.search(r"(?:버그|오류|결함|예외).*(?:수정|고치|고쳐)|\bfix\b.*\b(?:bug|error)\b", t):
+            return "debug", "fix with tests"
+        if re.search(r"회귀\s*테스트|regression[ -]tests?", t):
+            return "test", "regression tests requested"
+    if re.search(r"코드\s*(?:리뷰|검토)|(?:review (?:the )?code|code review)", t):
+        return "code", "code review"
+    if re.search(r"^(?:please )?(?:implement|refactor|patch)\b|구현(?:하|해|할|\s|$)|리팩[터토]링", t):
+        return "code", "implementation requested"
+    for kind, pattern in PATTERNS[:3]:
+        if re.search(pattern, t):
+            return kind, "requested deliverable"
+    narrow_edit = re.search(
+        r"오타(?:만|를)?\s*(?:수정|고치|고쳐)|이름만\s*(?:변경|바꿔)|\bfix (?:a |the )?typos?\b|\btypos? only\b",
+        t,
+    )
+    if narrow_edit and not re.search(r"그리고|동시에|추가로|(?:수정|변경)하고|\band\b|[;\n]", t):
+        return "trivial", "narrow edit requested"
+    if (re.search(r"\b(?:regression analysis|statistical tests?)\b|통계\s*검정", t)
+            or (re.search(r"\b(?:variance|metrics?|mean|average)\b|평균|분산|지표", t)
+                and re.search(r"\b(?:calculate|compute|estimate)\b|계산|산출", t))):
+        return "analysis", "quantitative result requested"
+    for kind, pattern in PATTERNS[4:7]:
+        if re.search(pattern, t):
+            return kind, "requested deliverable"
+    if (re.search(r"전체\s*계획|종합\s*계획|로드맵|\b(?:overall plan|project[- ]wide plan|roadmap)\b", t)
+            and re.search(r"수립|세우|세워|작성|만들|짜|초안|\b(?:plan|draft|create|develop|build)\b", t)
+            and not re.search(r"\b(?:test|query) plan\b|테스트\s*계획|쿼리\s*계획", t)):
+        return "coordinator", "project-wide plan requested"
+    rl = re.search(r"강화\s*학습|\breinforcement learning\b|\b(?:rl|ppo|sac)\b", t)
+    if (re.search(r"실험|\b(?:experiments?|ablation)\b|대조군", t)
+            and (rl or re.search(r"연구|\bresearch\b", t))
+            and re.search(r"설계|비교|계획|\b(?:design|compare|plan)\b", t)):
+        return "research", "research experiment requested"
+    if (re.search(r"방법론|\bmethodolog(?:y|ies)\b", t)
+            and re.search(r"비교|\bcompar(?:e|ing)\b", t)):
+        return "research", "research methodology comparison"
+    if (rl and re.search(r"보상\s*함수|정책\s*(?:망|아키텍처)|상태\s*(?:/|와)\s*행동\s*공간|"
+                         r"\breward functions?\b|\bpolicy (?:architecture|networks?)\b|\b(?:state|action) space\b", t)
+            and re.search(r"설계|\bdesign\b", t)):
+        return "design", "reinforcement learning policy design"
     for kind, pattern in PATTERNS:
         if re.search(pattern, t):
             return kind, "requested deliverable"

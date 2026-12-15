@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import subprocess
@@ -7,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from kit import policy, privacy, providers, tools
+from kit import controller, policy, privacy, providers, report, settings, tools
 from kit.core import ROOT, choices, now
 
 
@@ -18,6 +19,45 @@ def fixture(left, model="sample", pool="shared", billing="subscription", login=T
             billing, {pool: [[left, now() + 3600]]} if left is not None else {}, login
         ),
     )
+
+
+class UsageSamples(unittest.TestCase):
+    def test_zero_missing_invalid_and_repeated_usage(self):
+        def sample(*messages):
+            return controller.parse_output("\n".join(map(json.dumps, messages)))
+
+        zero = {"usage": {"input_tokens": 0, "output_tokens": 0}}
+        self.assertEqual(sample(zero), ("", 0))
+        for usage in ({}, {"input_tokens": True}, {"output_tokens": -1}, {"input_tokens": "0"}):
+            self.assertEqual(sample({"usage": usage, "result": "ok"}), ("ok", None))
+        final = {"event": "result", "result": {"usage": {"output_tokens": 5}}}
+        delta = {"event": "delta", "usage": {"output_tokens": 7}}
+        self.assertEqual(sample(delta, final, final), ("", 5))
+
+    def test_finish_stats_and_dashboard_keep_measured_zero(self):
+        cfg = {"profile": "balanced", "extensions": []}
+        job = dict(
+            state="running", kind="code", agent="codex", model="sample", effort=None,
+            budget=20, start=now(), readonly=True, pool="test", bound=False,
+        )
+        db = dict(active={"sample": job}, pending={}, history=[])
+        with patch.object(controller, "database", return_value=db), patch.object(
+            controller, "write"
+        ), patch.object(controller, "locked"), patch.object(controller, "snapshot"), patch.object(
+            controller, "current"
+        ), patch.object(controller, "config", return_value=cfg), patch.object(
+            controller.memory, "complete"
+        ):
+            controller.finish("sample", "succeeded", tokens=0)
+        self.assertEqual(report.stats(db)["measured"], 1)
+        self.assertEqual(report.stats(db)["tokens"], 0)
+        with patch.object(report, "read", return_value={}), patch.object(
+            report, "plan", return_value=(None, {}, None)
+        ), patch.object(report, "devices", return_value={}), patch.object(report, "drift", return_value=[]):
+            self.assertIn("0 tokens · 1 samples", json.dumps(report.dashboard(cfg, db), ensure_ascii=False))
+        db["history"][0]["tokens"] = None
+        self.assertEqual(report.stats(db)["measured"], 0)
+        self.assertIsNone(report.stats(db)["tokens"])
 
 
 class NodeArchive(unittest.TestCase):
@@ -54,8 +94,13 @@ class Policy(unittest.TestCase):
         return policy.plan(agents, self.cfg, db or {}, "coordinator", **kwargs)[0]
 
     def test_boundary(self):
-        for value, expected in [(0, None), (19, None), (20, "codex"), (21, "codex")]:
-            self.assertEqual(self.pick({"codex": fixture(value, policy.ASTRA)}), expected)
+        for value in (0, 4, 4.99, 5, 17.4, 19, 19.99, 20, 21):
+            with self.subTest(value=value):
+                winner, rows, credits = policy.plan({"codex": fixture(value, policy.ASTRA)},
+                                                    self.cfg, {}, "coordinator")
+                self.assertEqual(winner, "codex" if value >= 5 else None)
+                self.assertEqual(rows["codex"]["warning"], "low_quota" if 5 <= value < 20 else None)
+                self.assertEqual(credits, {})
 
     def test_alternate_and_exhausted_override(self):
         agents = {"codex": fixture(19, policy.ASTRA, "codex"), "new": fixture(65)}
@@ -78,9 +123,14 @@ class Policy(unittest.TestCase):
         self.assertIsNone(self.pick({"new": fixture(80)}))
 
     def test_shared(self):
-        self.assertIsNone(self.pick({"a": fixture(60), "b": fixture(19)}))
+        self.assertEqual(self.pick({"a": fixture(60), "b": fixture(19)}), "a")
         db = {"active": {"x": dict(agent="a", pool="shared", reserve=2)}}
-        self.assertIsNone(self.pick({"a": fixture(21), "b": fixture(90)}, db))
+        for value, expected in ((21, "a"), (6, None)):
+            result, rows, credits = policy.plan({"a": fixture(value), "b": fixture(90)},
+                                                self.cfg, db, "coordinator")
+            self.assertEqual(result, expected)
+            self.assertEqual(rows["b"]["remaining"], value - 2)
+            self.assertFalse(credits)
 
     def test_refresh_required(self):
         a = fixture(60)
@@ -94,18 +144,159 @@ class Policy(unittest.TestCase):
     def test_weighted(self):
         db, samples = {"credits": {}}, []
         for _ in range(100):
-            a, _, credit = policy.plan(
+            a, rows, credit = policy.plan(
                 {"a": fixture(85), "b": fixture(35, pool="b")}, self.cfg, db, "code"
             )
             samples.append(a)
-            db["credits"]["code"] = credit
+            policy.commit_credits(db, "code", "balanced", rows, credit)
         self.assertTrue(50 < samples.count("a") < 80)
+        self.assertEqual(db["credits"], {})
+        self.assertEqual(len(db["shared_credits"]), 1)
 
     def test_profiles(self):
-        self.assertEqual(policy.preferred("codex", "debug", "balanced"), (policy.SOL, "high"))
-        self.assertEqual(policy.preferred("codex", "hard", "balanced"), (policy.ASTRA, "xhigh"))
+        self.assertEqual(policy.preferred("codex", "debug", "balanced"), (policy.ASTRA, "max"))
+        self.assertEqual(policy.preferred("codex", "hard", "balanced"), (policy.ASTRA, "max"))
         self.assertEqual(policy.preferred("codex", "code", "fast"), (policy.LUNA, "medium"))
         self.assertEqual(policy.preferred("antigravity", "code", "original"), (policy.NEON, "high"))
+        self.assertEqual(policy.preferred("antigravity", "hard", "quality"), (policy.CARBON, "max"))
+        self.assertEqual(policy.preferred("antigravity", "design", "quality"), (policy.CARBON, "max"))
+        self.assertEqual(policy.preferred("antigravity", "coordinator", "quality"), (policy.CARBON, "max"))
+        self.assertEqual(policy.preferred("antigravity", "code", "quality"), (policy.CARBON, "high"))
+
+    def test_low_remaining_unknown_and_eco(self):
+        codex = fixture(17.4, policy.SOL, "codex")
+        codex["models"][policy.LUNA] = dict(efforts=["medium"])
+        agy = fixture(19, policy.CARBON, "agy-gemini")
+        agents = dict(codex=codex, antigravity=agy, third=fixture(None))
+        self.cfg.update(quota={"low_eco": True}, consent={"third": ["unknown"]})
+        winner, rows, _ = policy.plan(agents, self.cfg, {}, "code")
+        self.assertEqual(winner, "antigravity")
+        self.assertEqual(rows["third"]["reason"], "verified quota preferred")
+        for kwargs, model, budget, state in (
+            ({}, policy.LUNA, 1800, "applied"),
+            ({"explicit_profile": True}, policy.SOL, 4000, "not_applicable"),
+            ({"native_turn": True}, policy.SOL, 4000, "not_applicable"),
+        ):
+            winner, rows, _ = policy.plan(agents, self.cfg, {}, "code", only="codex", **kwargs)
+            self.assertEqual(winner, "codex")
+            row = rows[winner]
+            self.assertEqual((row["model"], row["budget"], row["low_eco"]), (model, budget, state))
+        _, rows, _ = policy.plan(agents, self.cfg, {}, "test", only="codex")
+        self.assertEqual((rows["codex"]["low_eco"], rows["codex"]["budget"]), ("unchanged", 4000))
+        codex["quota"]["groups"]["codex"][0][0] = 4
+        self.assertIsNone(policy.plan(agents, self.cfg, {}, "code", only="codex", low=True)[0])
+
+    def test_quota_layer_conflicts_and_invalid_values(self):
+        cfg = dict(profile="balanced", extensions=[], quota={"soft_floor": 30, "hard_floor": 10})
+        self.assertEqual(settings.effective(cfg)[0]["quota"]["hard_floor"], 10)
+        project = "a" * 16
+        cfg["profiles"] = {"eco": {"quota": {"soft_floor": 11}}}
+        cfg["projects"] = {project: {"quota": {"hard_floor": 12}}}
+        with self.assertRaisesRegex(ValueError, r"profile eco, project " + project):
+            settings.validate(cfg)
+        for override in ({"hard_floor": 20}, {"hard_floor": -1}, {"soft_floor": 101},
+                         {"soft_floor": float("nan")}, {"soft_floor": True},
+                         {"low_eco": "on"}, {"other": 3}):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                settings.validate(dict(profile="balanced", extensions=[], quota=override))
+
+    def test_replay_distribution_and_core_efforts(self):
+        import benchmark
+
+        calls = []
+
+        def capture(*args, **kwargs):
+            winner, rows, credits = policy.plan(*args, **kwargs)
+            if args[3] in ("coordinator", "design", "hard", "debug"):
+                calls.append((winner, rows[winner]["effort"]))
+            return winner, rows, credits
+
+        with patch.object(benchmark, "plan", side_effect=capture):
+            self.assertEqual(benchmark.replay(), dict(
+                simulated=24, distribution={"codex": 12, "antigravity": 12}, savings=None))
+        self.assertEqual(calls, ([("codex", "xhigh")] * 3 + [("antigravity", "high")]) * 2)
+
+    def test_shared_buckets_survive_scope_changes_and_are_bounded(self):
+        db = {"credits": {"code": {"codex": 0.25}}}
+        codex = fixture(85, policy.SOL, "codex")
+        agy = fixture(85, policy.NEON, "agy-gemini")
+        agents = dict(codex=codex, antigravity=agy)
+        first, rows, credits = policy.plan(agents, self.cfg, db, "code")
+        policy.commit_credits(db, "code", "balanced", rows, credits)
+        baseline = json.loads(json.dumps(db))
+        for opts in ({"only": first}, {}):
+            pool = agents if opts else {"codex": codex}
+            selected, rows, credits = policy.plan(pool, self.cfg, db, "code", **opts)
+            self.assertIsNotNone(selected)
+            policy.commit_credits(db, "code", "balanced", rows, credits)
+        self.assertEqual(db, baseline)
+        agy["quota"]["groups"]["agy-gemini"][0][0] = 17.4
+        codex["quota"]["groups"]["codex"][0][0] = 19
+        _, rows, credits = policy.plan(agents, self.cfg, db, "code")
+        policy.commit_credits(db, "code", "balanced", rows, credits)
+        self.assertEqual(db, baseline)
+        agy["quota"]["groups"]["agy-gemini"][0][0] = 85
+        codex["quota"]["groups"]["codex"][0][0] = 85
+        self.assertNotEqual(policy.plan(agents, self.cfg, db, "code")[0], first)
+        for i in range(9):
+            alt = dict(codex=fixture(85, policy.SOL, f"pool-{i}"), antigravity=agy)
+            _, rows, credits = policy.plan(alt, self.cfg, db, "code")
+            policy.commit_credits(db, "code", "balanced", rows, credits)
+        self.assertEqual(len(db["shared_credits"]), 8)
+        self.assertTrue(any("pool-8" in name for name in db["shared_credits"]))
+        self.assertEqual(db["credits"], baseline["credits"])
+
+    def test_eagain_retries_selected_worker_without_charging_twice(self):
+        cfg = dict(profile="balanced", extensions=[], memory=False)
+        agents = dict(codex=fixture(95, policy.SOL, "codex"),
+                      antigravity=fixture(95, policy.NEON, "agy-gemini"))
+        db = dict(active={}, pending={}, history=[], credits={})
+        argv_calls = []
+
+        def launch(argv, *args, **kwargs):
+            argv_calls.append(argv)
+            if len(argv_calls) == 1:
+                job = next(iter(db["active"].values()))
+                other, _, _ = policy.plan(agents, self.cfg, dict(db, active={}), "code")
+                self.assertNotEqual(other, job["agent"])
+                raise OSError(errno.EAGAIN, "retry")
+            return subprocess.CompletedProcess(argv, 0, '{"result":"done"}', "")
+
+        with patch.object(controller, "config", return_value=cfg), patch.object(
+            controller, "database", return_value=db
+        ), patch.object(controller, "locked"), patch.object(
+            controller, "current", return_value=agents
+        ), patch.object(controller, "snapshot"), patch.object(
+            controller, "run", side_effect=launch
+        ), patch.object(controller.time, "sleep"), patch.dict(os.environ, {"DEVCTL_NO_RAW": "1"}):
+            result = controller.dispatch("code", "implement rounding for this fixture", readonly=True)
+        self.assertEqual((result["state"], result["agent"], result["selection"]), ("succeeded", "codex", "weighted"))
+        self.assertEqual(argv_calls[0], argv_calls[1])
+        _, rows, credits = policy.plan(agents, self.cfg, {}, "code")
+        self.assertEqual(db["shared_credits"][policy.credit_bucket(rows)]["balances"], credits)
+        self.assertFalse(db["credits"])
+
+    def test_agy_carbon_tiering(self):
+        agy_models = {
+            policy.CARBON: dict(default=False, efforts=["low", "medium", "high"]),
+            policy.NEON: dict(default=False, efforts=["low", "medium", "high", "xhigh"]),
+            policy.HYDROGEN: dict(default=False, efforts=["low", "medium", "high", "xhigh"]),
+        }
+        for kind in ("coordinator", "design", "hard", "debug", "analysis", "research", "visual"):
+            model, effort = policy.choose("antigravity", agy_models, {"profile": "balanced"}, kind)
+            self.assertEqual(model, policy.CARBON, kind)
+            self.assertIn(effort, ("medium", "high"), kind)
+        for kind in ("code", "test", "docs"):
+            model, _ = policy.choose("antigravity", agy_models, {"profile": "balanced"}, kind)
+            self.assertEqual(model, policy.NEON, kind)
+        for kind in ("write", "rewrite", "summary", "search", "trivial", "extract"):
+            model, _ = policy.choose("antigravity", agy_models, {"profile": "balanced"}, kind)
+            self.assertEqual(model, policy.HYDROGEN, kind)
+        # Quality profile prefers carbon for all supported high/mid tasks.
+        for kind in ("coordinator", "design", "hard", "debug", "analysis", "research", "code", "test"):
+            model, effort = policy.choose("antigravity", agy_models, {"profile": "quality"}, kind)
+            self.assertEqual(model, policy.CARBON, kind)
+            self.assertEqual(effort, "high", kind)
 
     def test_new_model_not_automatically_promoted(self):
         self.cfg["defaults"] = {"new": "previous"}
@@ -130,8 +321,11 @@ class Policy(unittest.TestCase):
         )
         agent = fixture(100, policy.NEON)
         agent["quota"] = q
-        self.assertIsNone(self.pick({"antigravity": agent}))
+        self.assertEqual(self.pick({"antigravity": agent}), "antigravity")
         self.assertEqual(q["groups"]["agy-other"][0][0], 80)
+        for fraction, percent in ((0.29, 29), (0.1999, 19.99), (0.0499, 4.99)):
+            normalized = providers.agy_limits(dict(command=dict(data=dict(groups=[group("Gemini", fraction)]))))
+            self.assertEqual(normalized["groups"]["agy-gemini"][0][0], percent)
 
         for missing, valid in (("Gemini", "agy-other"), ("Claude GPT", "agy-gemini")):
             broken = group(missing, 0.1)
@@ -154,7 +348,7 @@ class Policy(unittest.TestCase):
         )
         agent = fixture(100, policy.ASTRA)
         agent["quota"] = providers.codex_limits(info, data)
-        self.assertIsNone(self.pick({"codex": agent}))
+        self.assertEqual(self.pick({"codex": agent}), "codex")
         self.assertFalse(providers.codex_limits(None, {})["login"])
 
     def test_choices_and_privacy(self):
@@ -266,7 +460,7 @@ class Isolated(unittest.TestCase):
 
     def test_dispatch_and_recovery(self):
         self.env["DEVCTL_NO_RAW"] = "1"
-        self.env["USED"] = "81"
+        self.env["USED"] = "96"
         result = self.cli("route", "coordinator", stdin="outline", expected=2)
         self.assertEqual(result["state"], "paused")
         self.env["USED"] = "80"
@@ -347,6 +541,31 @@ class Isolated(unittest.TestCase):
     def test_cli_override_retained_on_resume(self):
         result = self.cli("route", "code", "--agent", "absent", stdin="override", expected=2)
         self.assertEqual(self.cli("resume", result["key"], expected=2)["state"], "paused")
+
+    def test_explicit_balanced_survives_admission_and_resume(self):
+        cli = self.home / "orca"
+        cli.write_text(FAKE.replace(
+            'for m in ["gpt-6.3-astra","gpt-6.2-sol"]',
+            'for m in ["gpt-6.3-astra","gpt-6.2-sol","gpt-6-luna"]',
+        ))
+        self.cli("config", "quota", "low-eco", "on")
+        for index, (initial, resumed, model, budget) in enumerate((
+            ((), (), policy.LUNA, 1800),
+            (("--profile", "balanced"), (), policy.SOL, 4000),
+            ((), ("--profile", "balanced"), policy.SOL, 4000),
+        )):
+            self.env["USED"] = "96"
+            paused = self.cli("route", "code", "--agent", "codex", *initial,
+                              stdin=f"implement rounding case {index}", expected=2)
+            self.env["USED"] = "81"
+            outcome = self.cli("resume", paused["key"], *resumed)
+            recent = self.cli("jobs")["recent"][-1]
+            self.assertEqual((outcome["model"], outcome["warning"]), (model, "low_quota"))
+            self.assertEqual((recent["budget"], recent["warning"]), (budget, "low_quota"))
+        result = self.cli("route", "code", "--from", "mock", "--agent", "codex", stdin="bound task")
+        self.assertEqual((result["model"], result["warning"], result["effort"]),
+                         (policy.LUNA, "low_quota", "medium"))
+        self.assertEqual(self.cli("jobs")["recent"][-1]["warning"], "low_quota")
 
     def test_manual_reconciliation(self):
         result = self.cli("route", "code", "--from", "mock", stdin="one task")

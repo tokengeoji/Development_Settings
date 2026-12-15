@@ -1,0 +1,8 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "conclusion": {"type": "string"}
+  },
+  "required": ["conclusion"]
+}

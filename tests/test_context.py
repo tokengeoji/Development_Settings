@@ -67,6 +67,36 @@ class Routing(unittest.TestCase):
             ("버그 원인을 찾아 주세요", "debug"),
             ("테스트를 추가해 줘", "test"),
             ("Compare sources on compilers", "research"),
+            ("강화학습 보상함수와 정책 아키텍처 설계해 줘", "design"),
+            ("강화학습 보상함수 설계해 줘", "design"),
+            ("Design a reinforcement learning reward function", "design"),
+            ("강화학습 보상함수를 구현해 줘", "code"),
+            ("PPO/SAC 연구 실험 설계", "research"),
+            ("PPO/SAC 실험 설계", "research"),
+            ("Design a PPO/SAC research experiment", "research"),
+            ("연구 방법론 비교 분석해 줘", "research"),
+            ("Compare research methodologies", "research"),
+            ("이 프로젝트 전체 계획 세워 줘", "coordinator"),
+            ("프로젝트 전체 계획 작성해 줘", "coordinator"),
+            ("전체 계획 초안 작성해 줘", "coordinator"),
+            ("Draft a project-wide plan", "coordinator"),
+            ("PPO 연구 문서 오타만 수정해 줘", "trivial"),
+            ("연구 계획서 오타 수정해 줘", "trivial"),
+            ("아키텍처 문서 오타만 수정해 줘", "trivial"),
+            ("PPO 연구 README 오타만 수정", "trivial"),
+            ("Fix typo in research README", "trivial"),
+            ("연구 계획서 이름만 변경", "trivial"),
+            ("오타 감지 함수를 구현해 줘", "code"),
+            ("오타 수정 방법을 설명해 줘", "write"),
+            ("PPO와 SAC 연구 실험 결과의 평균과 분산을 계산해 줘", "analysis"),
+            ("Compare PPO and SAC research metrics and calculate variance", "analysis"),
+            ("regression analysis", "analysis"),
+            ("통계 검정", "analysis"),
+            ("연구 결과를 요약해 줘", "summary"),
+            ("연구 방법론을 설명해 줘", "write"),
+            ("PPO 논문 번역", "rewrite"),
+            ("회귀 테스트 추가", "test"),
+            ("주문 오류 수정과 회귀 테스트", "debug"),
         ):
             with self.subTest(kind=expected):
                 self.assertEqual(intent.detect(text)[0], expected)
@@ -75,11 +105,11 @@ class Routing(unittest.TestCase):
     def test_equal_quota(self):
         for task, model in (
             ("write", policy.HYDROGEN),
-            ("analysis", policy.NEON),
+            ("analysis", policy.CARBON),
             ("research", policy.ASTRA),
             ("code", policy.SOL),
             ("extract", policy.LUNA),
-            ("debug", policy.SOL),
+            ("debug", policy.CARBON),
             ("design", policy.ASTRA),
             ("test", policy.NEON),
         ):
@@ -95,9 +125,9 @@ class Routing(unittest.TestCase):
         self.assertEqual(a, "antigravity")
         del pool[a]["models"][policy.HYDROGEN]
         self.assertEqual(policy.plan(pool, cfg, {}, "analysis")[1][a]["share"], rows[a]["share"])
-        pool[a]["models"][policy.NEON]["efforts"] = ["low", "max"]
+        pool[a]["models"][policy.CARBON]["efforts"] = ["low", "max"]
         _, rows, _ = policy.plan(pool, cfg, {}, "analysis")
-        self.assertEqual(rows[a]["model"], policy.CARBON)
+        self.assertEqual(rows[a]["model"], policy.NEON)
         self.assertIn("effort", rows[a]["fallback"])
 
     def test_approval_and_floor(self):
@@ -106,13 +136,44 @@ class Routing(unittest.TestCase):
         pool["codex"]["models"]["gpt-6.1-terra"] = dict(efforts=["medium"])
         self.assertEqual(policy.plan(pool, cfg, {}, "visual")[1]["codex"]["model"], policy.ASTRA)
         cfg["approved"] = {"codex": {"visual": ["gpt-6.1-terra", "medium"]}}
-        self.assertEqual(policy.plan(pool, cfg, {}, "visual")[1]["codex"]["model"], "gpt-6.1-terra")
+        winner, rows, _ = policy.plan(pool, cfg, {}, "visual")
+        self.assertEqual((winner, rows[winner]["model"], rows[winner]["effort"]), ("codex", "gpt-6.1-terra", "medium"))
+        self.assertTrue(rows[winner]["explicit_approval"])
         pool["codex"]["quota"]["groups"]["codex"][0][0] = 19
         for task in ("coordinator", "visual", "code"):
             a, rows, _ = policy.plan(pool, cfg, {}, task)
             self.assertEqual(a, "antigravity")
             self.assertIn("below 20%", rows[a]["fallback"])
 
+    def test_seven_core_model_orders_and_maximums(self):
+        expected = {
+            "coordinator": "codex", "design": "codex", "hard": "codex", "research": "codex",
+            "analysis": "antigravity", "visual": "codex", "debug": "antigravity",
+        }
+        pool = agents()
+        for agent in pool.values():
+            for model in agent["models"].values():
+                model["efforts"] += ["max", "ultra", "persistent"]
+        for profile in ("balanced", "quality"):
+            for kind, winner in expected.items():
+                with self.subTest(profile=profile, kind=kind):
+                    selected, rows, _ = policy.plan(pool, dict(profile=profile), {}, kind)
+                    self.assertEqual(selected, winner)
+                    self.assertEqual(rows[winner]["rank"], 1)
+                    self.assertEqual(rows["codex"]["model"], policy.ASTRA)
+                    self.assertEqual(rows["codex"]["effort"], "max")
+                    self.assertEqual(rows["antigravity"]["model"], policy.CARBON)
+                    self.assertEqual(rows["antigravity"]["effort"], "high")
+                    self.assertEqual({row["requested_effort"] for row in rows.values()}, {"max"})
+        pool["codex"]["models"][policy.ASTRA]["efforts"] = ["medium", "unknown"]
+        for profile in ("balanced", "quality"):
+            selected, rows, _ = policy.plan(pool, dict(profile=profile), {}, "design")
+            self.assertEqual(selected, "antigravity")
+            self.assertEqual((rows["codex"]["model"], rows["codex"]["effort"]), (policy.SOL, "xhigh"))
+            self.assertEqual(rows["codex"]["fallback"], "required effort unavailable")
+        for profile in ("eco", "fast"):
+            _, rows, _ = policy.plan(pool, dict(profile=profile), {}, "visual")
+            self.assertEqual({row["effort"] for row in rows.values()}, {"medium"})
     def test_learning_is_model_specific(self):
         runs = [
             dict(

@@ -182,7 +182,30 @@ def agy(arch):
     return exe
 
 
-def install_tools(desktop):
+def claude(arch):
+    base = "https://downloads.claude.ai/claude-code-releases"
+    version = fetch(base + "/latest").strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9._-]+)?", version):
+        raise ValueError("invalid claude version")
+    manifest = json.loads(fetch(f"{base}/{version}/manifest.json"))
+    musl = (
+        Path("/lib/libc.musl-x86_64.so.1").exists()
+        or Path("/lib/libc.musl-aarch64.so.1").exists()
+    )
+    key = f"linux-{arch}-musl" if musl else f"linux-{arch}"
+    entry = manifest.get("platforms", {}).get(key)
+    if not entry or not re.fullmatch(r"[a-f0-9]{64}", entry.get("checksum", "")):
+        raise ValueError("no compatible claude release for " + key)
+    url = f"{base}/{version}/{key}/claude"
+    root = unpack("claude", url, "sha256:" + entry["checksum"], raw=True)
+    exe = root / "claude"
+    verify(exe, version)
+    return exe
+
+
+def install_tools(desktop, selected_agents=None, upgrade=False, cfg=None):
+    from . import agents as agent_store
+
     node_arch, deb, rust = ARCH[platform.machine()]
     tools = node_lts(node_arch)
     tools["gh"] = packaged("cli/cli", f"gh_.*_linux_{deb}.tar.gz", "gh", "*/bin/gh")
@@ -192,8 +215,17 @@ def install_tools(desktop):
     python = command([str(uv), "python", "find", "--managed-python", "3.13"], cwd=STATE).strip()
     verify(Path(python), "3.13.")
     tools["devctl-python"] = python
-    tools["codex"] = npm("@openai/codex", "codex")
-    tools["agy"] = agy(deb)
+    chosen = (
+        list(agent_store.DEFAULT_AGENTS)
+        if selected_agents is None
+        else agent_store.resolve_selection(selected_agents)
+    )
+    if chosen:
+        installed_agents = agent_store.install_agents(
+            chosen, upgrade=upgrade, cfg=cfg, ensure_node=lambda: tools
+        )
+        for binary, exe in installed_agents["binaries"].items():
+            tools[binary] = exe
     tools["orca"] = packaged(
         "stablyai/orca", f"orca-server-linux-{node_arch}.tar.gz", "orca", "*/bin/orca-ide"
     )

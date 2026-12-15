@@ -69,7 +69,15 @@ def read(path, default=None):
     return json.loads(path.read_text()) if path.exists() else default
 
 
-def write(path, value, mode=0o600):
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write(path, value, mode=0o600, *, verify=None, committed=None):
     if path.is_symlink():
         raise ValueError("refusing symlink")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -82,9 +90,14 @@ def write(path, value, mode=0o600):
         with os.fdopen(fd, "wb") as f:
             f.write(value)
             f.flush()
-            os.fsync(f.fileno())
             os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
+        if verify is not None:
+            verify()
         os.replace(tmp, path)
+        if committed is not None:
+            committed()
+        sync_directory(path.parent)
     finally:
         Path(tmp).unlink(missing_ok=True)
 

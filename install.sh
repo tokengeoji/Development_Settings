@@ -4,7 +4,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 export PATH="$HOME/.local/share/devctl/bin:$HOME/.local/bin:$PATH"
 for arg in "$@"; do
   if [[ $arg == --dry-run ]]; then
-    echo 'Plan: check Linux, apt prerequisites, private verified tools, managed rules and selected extensions. No login or distro upgrades.'
+    "$root/devctl" install "$@"
     exit 0
   fi
 done
@@ -15,13 +15,18 @@ fi
 if [[ " $* " != *" --config-only "* ]]; then
   if command -v apt-get >/dev/null; then
     sudo apt-get update
-    sudo apt-get install --no-install-recommends git curl ca-certificates python3 xz-utils usbutils
+    sudo apt-get install --no-install-recommends git curl ca-certificates python3 xz-utils usbutils libsecret-tools libglib2.0-bin
   fi
   for tool in git curl python3; do command -v "$tool" >/dev/null; done
   git --version
 fi
 python3 -c 'import sys,tarfile; assert sys.version_info >= (3,10) and hasattr(tarfile,"data_filter")'
 "$root/devctl" install "$@"
-echo 'Use the following PATH in your shell profile and restart the CLI.'
+echo 'Open a fresh interactive shell, then run devctl agents status.'
+echo 'To explicitly give managed executables PATH priority, use:'
 echo 'export PATH="$HOME/.local/share/devctl/bin:$HOME/.local/bin:$PATH"'
-echo 'Review permissions. Sign in with codex login, agy login and gh auth login when needed.'
+if ! command -v secret-tool >/dev/null; then
+  echo 'For Orca Linux desktop quota integration run: sudo apt-get install -y libsecret-tools'
+  echo 'On Ubuntu, check apt indexes and universe availability if the package has no candidate.'
+fi
+echo 'Review permissions. Sign in with codex login, agy login, claude (first launch), and gh auth login when needed.'

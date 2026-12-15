@@ -1,0 +1,74 @@
+{
+  "type": "object",
+  "properties": {
+    "strengths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      },
+      "maxItems": 24
+    },
+    "improvements": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      },
+      "maxItems": 24
+    },
+    "corrections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "issue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "required_change": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "id",
+          "target",
+          "issue",
+          "required_change"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 24
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "approved",
+        "needs_revision"
+      ]
+    }
+  },
+  "required": [
+    "strengths",
+    "improvements",
+    "corrections",
+    "verdict"
+  ],
+  "additionalProperties": false,
+  "description": "Only optional improvements belong in improvements. Put every required change in corrections with an ID, target, issue and required change. Approval requires zero corrections. Rejection requires at least one correction."
+}

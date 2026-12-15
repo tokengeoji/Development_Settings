@@ -22,6 +22,7 @@ jobs:
           ./devctl privacy staged
           python3 -m unittest discover -s tests
           PYTHONPATH=. python3 tests/benchmark.py
+          PYTHONPATH=. python3 tests/benchmark.py --workflow
   windows:
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest

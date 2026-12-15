@@ -2,15 +2,17 @@
 
 import datetime as dt
 import json
+import math
 import os
 import re
 import select
 import shutil
 import subprocess
 import time
+from decimal import Decimal
 from pathlib import Path
 
-from .core import AGENT, IDENT, STATE, command, now, read, write
+from .core import AGENT, HOME, IDENT, STATE, command, fingerprint, now, read, write
 
 TTL = 90
 LOCAL = {"codex": "codex", "antigravity": "agy", "claude": "claude"}
@@ -30,6 +32,30 @@ def orca(args, data=None, timeout=20):
     if payload.get("ok") is not True:
         raise ValueError("Orca unavailable")
     return payload["result"]
+
+
+def validate_workflow_host(sender, root):
+    if os.getenv("ORCA_ENVIRONMENT") not in ("local", None, "") or os.getenv("ORCA_PAIRING_CODE"):
+        raise ValueError("run workflow on the execution host")
+    selector = "path:" + root
+    worktree = orca(["worktree", "show", "--worktree", selector])["worktree"]
+    if worktree.get("path") != root:
+        raise ValueError("Orca worktree differs from the workflow root")
+    if re.fullmatch(r"orca_session_id:[a-f0-9-]{36}", sender):
+        agent = orca(["agent", "show", sender])
+        matches = [place for place in agent.get("places", [])
+                   if place.get("worktreeId") == worktree["id"]
+                   and place.get("hostId") == worktree["hostId"]
+                   and place.get("state") not in ("closed", "sleeping")]
+        if str(agent.get("orcaSessionId", "")).removeprefix("orca_session_id:") == sender.removeprefix(
+            "orca_session_id:"
+        ) and len(matches) == 1:
+            return
+    elif re.fullmatch(r"term_[A-Za-z0-9_-]{1,128}", sender):
+        entries = orca(["terminal", "list", "--worktree", selector])["terminals"]
+        if any(sender in (entry.get("handle"), entry.get("terminalHandle")) for entry in entries):
+            return
+    raise ValueError("Orca sender is not active in the workflow workspace")
 
 
 def catalog(items):
@@ -116,13 +142,20 @@ def codex_limits(account, result):
     return capacity(billing, {"codex": windows}, True)
 
 
-def app_server():
+def child_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTIGRAVITY_", "ORCA_", "GIT_"))}
+    env.update(DEVCTL_WORKER="1", DEVCTL_SERVICE="1", DEVCTL_NO_RAW="1", DEVCTL_CONTROLLER="1")
+    return env
+
+
+def app_server(known=None):
     proc = subprocess.Popen(
         ["codex", "app-server", "--listen", "stdio://"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         bufsize=0,
+        env=child_env(),
     )
     buffer = b""
     deadline = time.monotonic() + 16
@@ -152,8 +185,8 @@ def app_server():
         rpc("initialized")
         account = rpc("account/read", 2, {"refreshToken": False}).get("account")
         rates = rpc("account/rateLimits/read", 3) if (account or {}).get("type") == "chatgpt" else {}
-        models = {}
-        if account:
+        models = known or {}
+        if account and not known:
             try:
                 for model in rpc("model/list", 4, {}).get("data", []):
                     mid = model.get("model") or model["id"]
@@ -205,10 +238,12 @@ def agy_limits(payload):
             # pool, never the independent one or just its limiting window.
             try:
                 for b in buckets:
-                    if not b["window"] or type(b["remaining_fraction"]) not in (int, float):
+                    fraction = b["remaining_fraction"]
+                    if (not b["window"] or type(fraction) not in (int, float)
+                            or not 0 <= fraction <= 1 or not math.isfinite(fraction)):
                         raise ValueError("invalid window")
                     groups.setdefault(pool, []).append(
-                        window(b["remaining_fraction"] * 100, b["reset_time"])
+                        window(float(Decimal(str(fraction)) * 100), b["reset_time"])
                     )
             except (ValueError, KeyError, TypeError, OverflowError):
                 invalid.add(pool)
@@ -259,9 +294,10 @@ def probe(agent, cfg, models):
                 models.update(fallback)
             return result
         if agent == "antigravity":
-            result = agy_limits(json.loads(command(["agy", "usage", "--json"])))
+            env = child_env()
+            result = agy_limits(json.loads(command(["agy", "usage", "--json"], env=env)))
             if not models:
-                listed = command(["agy", "models"])
+                listed = command(["agy", "models"], env=env)
                 for name in re.findall(r"\bgemini-[a-z0-9.-]+", listed):
                     base, _, level = name.rpartition("-")
                     effort = level if level in ("low", "medium", "high", "xhigh") else None
@@ -305,5 +341,75 @@ def scan(cfg, bound=False, refresh=True):
             else:
                 quota = probe(agent, cfg, models)
         result[agent] = dict(models=models, quota=quota)
+        if "local_catalog" in cached.get(agent, {}):
+            result[agent]["local_catalog"] = cached[agent]["local_catalog"]
     write(STATE / "cache.json", result)
     return result
+
+
+def local_models():
+    response = json.loads(command(["agy", "--output-format", "json", "models"], env=child_env()))
+    items = response["command"]["data"]["models"]
+    if not isinstance(items, list):
+        raise ValueError("invalid local model listing")
+    models = {}
+    for item in items:
+        name = item.get("id") if isinstance(item, dict) else item
+        if not isinstance(name, str) or not IDENT.fullmatch(name):
+            continue
+        base, _, suffix = name.rpartition("-")
+        effort = suffix if suffix in ("low", "medium", "high", "xhigh") else None
+        spec = models.setdefault(base if effort else name, dict(default=False, efforts=[], normal=None, fast=False))
+        if effort and effort not in spec["efforts"]:
+            spec["efforts"].append(effort)
+    return models
+
+
+def workflow_scan(agent, cfg, bound, *, invalidate=False, expected=None):
+    """Fetch fresh entitlement and quota. Only the local model list is reusable."""
+    remote = discover(True) if bound else {}
+    if agent in cfg.get("disabled", []) or agent in cfg.get("adapters", {}) or (bound and agent not in remote):
+        return {}
+    binary = shutil.which(LOCAL[agent])
+    if not binary:
+        return {}
+    st = Path(binary).stat()
+    auth = (
+        Path(os.getenv("CODEX_HOME", str(HOME / ".codex"))) / "auth.json"
+        if agent == "codex" else HOME / ".gemini/antigravity-cli" / "oauth_creds.json"
+    )
+    auth_stat = auth.stat() if auth.is_file() else None
+    scope = fingerprint(repr((agent, str(Path(binary).resolve()), st.st_ino, st.st_mtime_ns,
+                              st.st_size, (auth_stat.st_ino, auth_stat.st_mtime_ns) if auth_stat else None,
+                              os.getenv("CODEX_HOME"), os.getenv("XDG_CONFIG_HOME"), bound)))
+    path = STATE / "cache.json"
+    cached = read(path, {})
+    record = cached.get(agent, {}).get("local_catalog", {})
+    models = record.get("models") if (not invalidate and record.get("source") == scope
+                                     and 0 <= now() - record.get("at", 0) < TTL) else None
+    if expected and models and expected[1] not in models.get(expected[0], {}).get("efforts", ()):
+        models = None
+    try:
+        if agent == "codex":
+            quota, fetched = app_server(models)
+        else:
+            quota = agy_limits(json.loads(command(["agy", "usage", "--json"], env=child_env())))
+            fetched = models or (local_models() if quota["login"] else {})
+    except FAILURES:
+        quota, fetched = capacity(), {}
+    if not quota["login"]:
+        fetched = {}
+    previous = remote.get(agent, {})
+    if previous:
+        fetched_catalog = {
+            name: dict(spec, efforts=[e for e in spec["efforts"] if e in previous[name]["efforts"]])
+            for name, spec in fetched.items() if name in previous
+        }
+    else:
+        fetched_catalog = fetched
+    info = dict(models=fetched_catalog, quota=quota)
+    if fetched and (not expected or expected[1] in fetched_catalog.get(expected[0], {}).get("efforts", ())):
+        info["local_catalog"] = record if models and fetched == models else dict(at=now(), source=scope, models=fetched)
+    cached[agent] = info
+    write(path, cached)
+    return {agent: info}
